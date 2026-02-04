@@ -2,6 +2,13 @@ package kz.aitu;
 
 import kz.aitu.database.Database;
 import kz.aitu.database.GameRecorder;
+import kz.aitu.domain.FullGameDescription;
+import kz.aitu.domain.GameCategory;
+import kz.aitu.domain.User;
+import kz.aitu.security.AccessDeniedException;
+import kz.aitu.security.AccessManager;
+import kz.aitu.security.Role;
+import kz.aitu.service.GameService;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -14,6 +21,7 @@ public class Main {
     private static final int BOARD_SIZE = 10;
     private static final String ROW_LABELS = "ABCDEFGHIJ";
     private static final int[] SHIP_SIZES = {5, 4, 3, 3, 2};
+    private static final String DEFAULT_PLAYER_NAME = "player1";
 
     private enum AttackResult {
         MISS,
@@ -25,15 +33,70 @@ public class Main {
         Scanner scanner = new Scanner(System.in);
         Random random = new Random();
 
+        try {
+            runMenu(scanner, random);
+        } finally {
+            scanner.close();
+        }
+    }
+
+    private static void runMenu(Scanner scanner, Random random) {
         Database database = null;
         GameRecorder recorder = null;
-        int gameId = -1;
         try {
             database = Database.getInstance();
             recorder = new GameRecorder(database);
-            gameId = recorder.createGame();
         } catch (IllegalStateException e) {
             System.err.println("Не удалось подключиться к базе данных: " + e.getMessage());
+        }
+
+        while (true) {
+            System.out.println("\n=== Морской бой ===");
+            System.out.println("1. Начать игру");
+            System.out.println("2. Мои очки");
+            System.out.println("3. Выход");
+            System.out.print("Выберите пункт: ");
+            String choice = scanner.nextLine().trim();
+
+            if ("1".equals(choice)) {
+                playGame(scanner, random, database);
+            } else if ("2".equals(choice)) {
+                showPlayerStats(recorder);
+            } else if ("3".equals(choice)) {
+                break;
+            } else {
+                System.out.println("Неверный пункт меню.");
+            }
+        }
+
+        if (database != null) {
+            try {
+                database.close();
+            } catch (SQLException e) {
+                System.err.println("Ошибка при закрытии соединения с базой данных: " + e.getMessage());
+            }
+        }
+    }
+
+    private static void playGame(Scanner scanner, Random random, Database database) {
+        GameRecorder recorder = null;
+        GameService gameService = null;
+        User playerUser = null;
+        User managerUser = null;
+        GameCategory category = null;
+        int gameId = -1;
+
+        if (database != null) {
+            try {
+                recorder = new GameRecorder(database);
+                gameService = new GameService(recorder, new AccessManager());
+                playerUser = recorder.createOrUpdateUser(DEFAULT_PLAYER_NAME, Role.PLAYER);
+                managerUser = recorder.createOrUpdateUser("manager1", Role.MANAGER);
+                category = recorder.createOrUpdateCategory("STANDARD");
+                gameId = recorder.createGame(playerUser.getId(), category.getId(), DEFAULT_PLAYER_NAME);
+            } catch (IllegalStateException e) {
+                System.err.println("Не удалось подготовить данные игры: " + e.getMessage());
+            }
         }
 
         Board playerBoard = new Board();
@@ -46,55 +109,45 @@ public class Main {
 
         System.out.println("Морской бой против бота");
         System.out.println("Ходы вводятся как буква (A-J) и число (1-10) — например A5.");
-        try {
-            while (true) {
-                System.out.println();
-                printBoardsSideBySide(playerBoard, botBoard);
-                System.out.println();
+        while (true) {
+            System.out.println();
+            printBoardsSideBySide(playerBoard, botBoard);
+            System.out.println();
 
-                int[] target = readPlayerTarget(scanner, botBoard);
-                AttackResult playerAttack = botBoard.attack(target[0], target[1]);
-                saveShot(recorder, gameId, "PLAYER", target[0], target[1], playerAttack);
-                if (playerAttack == AttackResult.HIT) {
-                    System.out.println("Вы попали!");
-                } else if (playerAttack == AttackResult.MISS) {
-                    System.out.println("Вы промахнулись.");
-                }
-
-                if (botBoard.isAllSunk()) {
-                    System.out.println("\nПоздравляем — вы потопили все корабли бота!");
-                    recordWinner(recorder, gameId, "PLAYER");
-                    printFinalBoards(playerBoard, botBoard);
-                    break;
-                }
-
-                int[] botShot = botAI.nextShot();
-                AttackResult botAttack = playerBoard.attack(botShot[0], botShot[1]);
-                saveShot(recorder, gameId, "BOT", botShot[0], botShot[1], botAttack);
-                String botCoord = formatCoordinate(botShot[0], botShot[1]);
-                if (botAttack == AttackResult.HIT) {
-                    System.out.println("Бот попал в " + botCoord + ".");
-                } else {
-                    System.out.println("Бот промахнулся в " + botCoord + ".");
-                }
-
-                if (playerBoard.isAllSunk()) {
-                    System.out.println("\nБот победил — все ваши корабли потоплены.");
-                    recordWinner(recorder, gameId, "BOT");
-                    printFinalBoards(playerBoard, botBoard);
-                    break;
-                }
+            int[] target = readPlayerTarget(scanner, botBoard);
+            AttackResult playerAttack = botBoard.attack(target[0], target[1]);
+            saveShot(recorder, gameId, "PLAYER", target[0], target[1], playerAttack);
+            if (playerAttack == AttackResult.HIT) {
+                System.out.println("Вы попали!");
+            } else if (playerAttack == AttackResult.MISS) {
+                System.out.println("Вы промахнулись.");
             }
-        } finally {
-            scanner.close();
-            if (database != null) {
-                try {
-                    database.close();
-                } catch (SQLException e) {
-                    System.err.println("Ошибка при закрытии соединения с базой данных: " + e.getMessage());
-                }
+
+            if (botBoard.isAllSunk()) {
+                System.out.println("\nПоздравляем — вы потопили все корабли бота!");
+                recordWinner(recorder, gameId, "PLAYER");
+                printFinalBoards(playerBoard, botBoard);
+                break;
+            }
+
+            int[] botShot = botAI.nextShot();
+            AttackResult botAttack = playerBoard.attack(botShot[0], botShot[1]);
+            saveShot(recorder, gameId, "BOT", botShot[0], botShot[1], botAttack);
+            String botCoord = formatCoordinate(botShot[0], botShot[1]);
+            if (botAttack == AttackResult.HIT) {
+                System.out.println("Бот попал в " + botCoord + ".");
+            } else {
+                System.out.println("Бот промахнулся в " + botCoord + ".");
+            }
+
+            if (playerBoard.isAllSunk()) {
+                System.out.println("\nБот победил — все ваши корабли потоплены.");
+                recordWinner(recorder, gameId, "BOT");
+                printFinalBoards(playerBoard, botBoard);
+                break;
             }
         }
+        showAccessExamples(gameService, gameId, playerUser, managerUser);
     }
 
     private static void printFinalBoards(Board playerBoard, Board botBoard) {
@@ -212,6 +265,44 @@ public class Main {
 
     private static String formatCoordinate(int row, int col) {
         return ROW_LABELS.charAt(row) + String.valueOf(col + 1);
+    }
+
+    private static void showAccessExamples(GameService gameService, int gameId, User player, User manager) {
+        if (gameService == null || gameId <= 0 || player == null || manager == null) {
+            return;
+        }
+        System.out.println("\nПроверка доступа к описанию игры:");
+        try {
+            FullGameDescription desc = gameService.getFullGameDescription(gameId, player);
+            System.out.println(desc.formatForDisplay());
+        } catch (AccessDeniedException e) {
+            System.out.println("PLAYER не имеет доступа: " + e.getMessage());
+        }
+
+        try {
+            FullGameDescription desc = gameService.getFullGameDescription(gameId, manager);
+            System.out.println("\nДоступ менеджера:\n" + desc.formatForDisplay());
+        } catch (AccessDeniedException e) {
+            System.out.println("MANAGER не имеет доступа: " + e.getMessage());
+        }
+    }
+
+    private static void showPlayerStats(GameRecorder recorder) {
+        if (recorder == null) {
+            System.out.println("Нет доступа к базе данных.");
+            return;
+        }
+        try {
+            GameRecorder.PlayerStats stats = recorder.loadPlayerStats(DEFAULT_PLAYER_NAME);
+            System.out.println("\nМои очки:");
+            System.out.println("Игрок: " + stats.getPlayerName());
+            System.out.println("Игр: " + stats.getTotalGames());
+            System.out.println("Побед: " + stats.getWins());
+            System.out.println("Поражений: " + stats.getLosses());
+            System.out.println("Очки: " + stats.getPoints());
+        } catch (IllegalStateException e) {
+            System.out.println("Не удалось загрузить очки: " + e.getMessage());
+        }
     }
 
     private static final class Board {
